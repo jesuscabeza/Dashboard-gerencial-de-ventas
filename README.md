@@ -37,7 +37,7 @@ Relaciones: `Dim_Market` filtra `Fact_Orders` por mercado y `Dim_Calendar` filtr
 
 ## Medidas clave
 
-Las medidas completas están en [`dax/medidas.dax`](dax/medidas.dax). Las principales:
+Las medidas completas están en [`dax/medidas.dax`](medidas.dax). Las principales:
 
 | Medida | Descripción |
 |---|---|
