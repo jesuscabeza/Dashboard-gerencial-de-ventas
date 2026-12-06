@@ -2,7 +2,7 @@
 
 Tablero de Power BI que compara el **último mes de ventas contra el mes anterior**, mide el **cumplimiento de una cuota objetivo** por mercado y analiza la **rentabilidad** (margen, pérdidas y descuentos). Todo responde a los filtros de periodo, mercado, segmento de cliente y departamento.
 
-![Vista previa del tablero](docs/tablero.png)
+![Vista previa del tablero](tablero.png)
 
 ## Qué responde el tablero
 
