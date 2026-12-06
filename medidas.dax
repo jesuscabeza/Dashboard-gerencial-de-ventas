@@ -1,0 +1,320 @@
+// Medidas DAX del modelo (tabla Table_Mesures)
+// Orden de dependencia: cada medida usa solo las anteriores.
+
+// ============================================================
+// Base
+// ============================================================
+Ventas Netas =
+SUM(Fact_Orders[Order Item Total])
+
+Ventas Brutas =
+SUM(Fact_Orders[Sales])
+
+Beneficio Total =
+SUM(Fact_Orders[Benefit per order])
+
+Margen % =
+DIVIDE([Beneficio Total], [Ventas Netas], 0)
+
+Total Ordenes =
+DISTINCTCOUNT(Fact_Orders[Order Id])
+
+Beneficio por Orden =
+DIVIDE ( [Beneficio Total], [Total Ordenes] )
+
+Tasa de Descuento =
+DIVIDE ( SUM ( Fact_Orders[Order Item Discount] ), [Ventas Brutas] )
+
+% Lineas con Perdida =
+DIVIDE (
+    CALCULATE ( COUNTROWS ( Fact_Orders ), Fact_Orders[Benefit per order] < 0 ),
+    COUNTROWS ( Fact_Orders )
+)
+
+Perdida por Ventas No Rentables ($) =
+CALCULATE ( [Beneficio Total], Fact_Orders[Benefit per order] < 0 )
+
+
+// ============================================================
+// Logística
+// ============================================================
+Lineas Entregadas =
+CALCULATE(
+    COUNTROWS(Fact_Orders),
+    Fact_Orders[Delivery Status] <> "Shipping canceled"
+)
+
+Entregas a Tiempo/Anticipadas =
+CALCULATE(
+    COUNTROWS(Fact_Orders),
+    Fact_Orders[Delivery Status] IN {"Shipping on time", "Advance shipping"}
+)
+
+% Puntualidad (OTD) =
+DIVIDE([Entregas a Tiempo/Anticipadas], [Lineas Entregadas], 0)
+
+% Entregas Tardias =
+DIVIDE(
+    CALCULATE(COUNTROWS(Fact_Orders), Fact_Orders[Delivery Status] = "Late delivery"),
+    [Lineas Entregadas],
+    0
+)
+
+LeadTime Real medio =
+AVERAGE(Fact_Orders[Days for shipping (real)])
+
+LeadTime Programado medio =
+AVERAGE(Fact_Orders[Days for shipment (scheduled)])
+
+Desviacion Dias Entrega =
+[LeadTime Real medio] - [LeadTime Programado medio]
+
+
+// ============================================================
+// Último mes y mes anterior (ventas)
+// ============================================================
+Mes Ultimo con Ventas =
+MAXX (
+    FILTER (
+        VALUES ( Dim_Calendar[Mes-Año Orden] ),
+        NOT ISBLANK ( [Ventas Netas] )
+    ),
+    Dim_Calendar[Mes-Año Orden]
+)
+
+Mes Anterior Ref =
+VAR MesActual = [Mes Ultimo con Ventas]
+RETURN
+    CALCULATE (
+        MAXX (
+            FILTER (
+                VALUES ( Dim_Calendar[Mes-Año Orden] ),
+                Dim_Calendar[Mes-Año Orden] < MesActual
+                    && NOT ISBLANK ( [Ventas Netas] )
+            ),
+            Dim_Calendar[Mes-Año Orden]
+        ),
+        REMOVEFILTERS ( Dim_Calendar )
+    )
+
+Venta Ultimo Mes Filtro ($) =
+VAR MesActual = [Mes Ultimo con Ventas]
+RETURN
+    IF (
+        NOT ISBLANK ( MesActual ),
+        CALCULATE ( [Ventas Netas], Dim_Calendar[Mes-Año Orden] = MesActual )
+    )
+
+Venta Periodo Anterior ($) =
+VAR MesAnt = [Mes Anterior Ref]
+RETURN
+    IF (
+        NOT ISBLANK ( MesAnt ),
+        CALCULATE (
+            [Ventas Netas],
+            REMOVEFILTERS ( Dim_Calendar ),
+            Dim_Calendar[Mes-Año Orden] = MesAnt
+        )
+    )
+
+Var % vs Periodo Ant =
+DIVIDE(
+    [Venta Ultimo Mes Filtro ($)] - [Venta Periodo Anterior ($)],
+    [Venta Periodo Anterior ($)],
+    0
+)
+
+Detalle Ultimo Mes y Objetivo =
+VAR vUltimo = [Venta Ultimo Mes Filtro ($)]
+VAR vAnterior = [Venta Periodo Anterior ($)]
+VAR vObjetivo = [Cuota Objetivo]
+VAR varPct = [Var % vs Periodo Ant]
+VAR UltimoMesConVentas = 
+    CALCULATE(
+        MAX('Dim_Calendar'[Mes-Año Orden]),
+        'Fact_Orders'
+    )
+VAR MesAnteriorReal = 
+    CALCULATE(
+        MAX('Dim_Calendar'[Mes-Año Orden]),
+        REMOVEFILTERS(
+            'Dim_Calendar'[Date],
+            'Dim_Calendar'[Mes-Año],
+            'Dim_Calendar'[Mes-Año Orden],
+            'Dim_Calendar'[Mes Num]
+        ),
+        'Fact_Orders',
+        'Dim_Calendar'[Mes-Año Orden] < UltimoMesConVentas
+    )
+VAR EtiquetaMesAnt = 
+    CALCULATE(
+        MAX('Dim_Calendar'[Mes-Año]),
+        REMOVEFILTERS(
+            'Dim_Calendar'[Date],
+            'Dim_Calendar'[Mes-Año],
+            'Dim_Calendar'[Mes-Año Orden],
+            'Dim_Calendar'[Mes Num]
+        ),
+        'Dim_Calendar'[Mes-Año Orden] = MesAnteriorReal
+    )
+VAR Flecha = 
+    SWITCH(
+        TRUE(),
+        ISBLANK(varPct), "",
+        varPct >= 0, "▲ ",
+        "▼ "
+    )
+VAR SignoPct = 
+    IF(varPct > 0, "+", "")
+VAR TextoObj = 
+    IF(
+        ISBLANK(vObjetivo),
+        "",
+        " | Obj: " & FORMAT(vObjetivo, "$#,##0")
+    )
+RETURN
+IF(
+    ISBLANK(vUltimo) || ISBLANK(vAnterior),
+    "",
+    Flecha & SignoPct & FORMAT(varPct, "0.00%") & " vs. " & EtiquetaMesAnt & TextoObj
+)
+
+
+// ============================================================
+// Cuota y cumplimiento
+// ============================================================
+Cuota Objetivo =
+VAR MesAnt = [Mes Anterior Ref]
+VAR Mercados =
+    CALCULATETABLE (
+        VALUES ( Fact_Orders[Market] ),
+        REMOVEFILTERS ( Dim_Calendar )
+    )
+RETURN
+SUMX (
+    Mercados,
+    VAR MercadoActual = Fact_Orders[Market]
+    VAR Factor =
+        SWITCH (
+            UPPER ( TRIM ( MercadoActual ) ),
+            "USCA", 1.25,
+            "PACIFIC ASIA", 1.22,
+            "EUROPE", 1.18,
+            "LATAM", 1.10,
+            "AFRICA", 1.05,
+            1.10
+        )
+    VAR VentaAntMercado =
+        CALCULATE (
+            [Ventas Netas],
+            REMOVEFILTERS ( Dim_Calendar ),
+            Dim_Calendar[Mes-Año Orden] = MesAnt,
+            Fact_Orders[Market] = MercadoActual
+        )
+    RETURN
+        VentaAntMercado * Factor
+)
+
+Meta Cumplimiento =
+IF ( NOT ISBLANK ( [Cuota Objetivo] ), 1 )
+
+% Cumplimiento Cuota =
+DIVIDE(
+    [Venta Ultimo Mes Filtro ($)],
+    [Cuota Objetivo]
+)
+
+Brecha Cuota Gap =
+[Venta Ultimo Mes Filtro ($)]-[Cuota Objetivo]
+
+
+// ============================================================
+// Beneficio (último mes y anterior)
+// ============================================================
+Beneficio Ultimo Mes ($) =
+VAR m = [Mes Ultimo con Ventas]
+RETURN
+    IF (
+        NOT ISBLANK ( m ),
+        CALCULATE ( [Beneficio Total], Dim_Calendar[Mes-Año Orden] = m )
+    )
+
+Beneficio Mes Anterior ($) =
+VAR m = [Mes Anterior Ref]
+RETURN
+    IF (
+        NOT ISBLANK ( m ),
+        CALCULATE (
+            [Beneficio Total],
+            REMOVEFILTERS ( Dim_Calendar ),
+            Dim_Calendar[Mes-Año Orden] = m
+        )
+    )
+
+Var Beneficio vs Mes Ant ($) =
+[Beneficio Ultimo Mes ($)] - [Beneficio Mes Anterior ($)]
+
+Var Beneficio vs Mes Ant (%) =
+DIVIDE ( [Var Beneficio vs Mes Ant ($)], [Beneficio Mes Anterior ($)] )
+
+Detalle Beneficio Ultimo Mes =
+VAR UltimaFecha = MAX('Fact_Orders'[order date (DateOrders)])
+VAR InicioUltimoMes = DATE(YEAR(UltimaFecha), MONTH(UltimaFecha), 1)
+VAR UltimoMesKey = YEAR(UltimaFecha) * 100 + MONTH(UltimaFecha)
+
+-- Beneficio del último mes con datos
+VAR BeneficioActual = 
+    CALCULATE(
+        [Beneficio Total],
+        REMOVEFILTERS('Dim_Calendar'),
+        'Dim_Calendar'[Mes-Año Orden] = UltimoMesKey
+    )
+
+-- Órdenes tramitadas en ese último mes con datos
+VAR OrdenesActual = 
+    CALCULATE(
+        DISTINCTCOUNT('Fact_Orders'[Order ID]),
+        REMOVEFILTERS('Dim_Calendar'),
+        'Dim_Calendar'[Mes-Año Orden] = UltimoMesKey
+    )
+
+-- Última fecha con datos estrictamente anterior al inicio del último mes
+VAR FechaMesAnterior = 
+    CALCULATE(
+        MAX('Fact_Orders'[order date (DateOrders)]),
+        REMOVEFILTERS('Dim_Calendar'),
+        'Dim_Calendar'[Date] < InicioUltimoMes
+    )
+VAR MesAnteriorKey = YEAR(FechaMesAnterior) * 100 + MONTH(FechaMesAnterior)
+
+VAR BeneficioAnterior = 
+    CALCULATE(
+        [Beneficio Total],
+        REMOVEFILTERS('Dim_Calendar'),
+        'Dim_Calendar'[Mes-Año Orden] = MesAnteriorKey
+    )
+
+-- Diferencia en dinero y porcentaje
+VAR DifDinero = BeneficioActual - BeneficioAnterior
+VAR VarPct = DIVIDE(DifDinero, ABS(BeneficioAnterior))
+
+-- Formateo visual
+VAR Icono = IF(DifDinero >= 0, "▲ ", "▼ ")
+VAR SignoDinero = IF(DifDinero >= 0, "+$", "-$")
+VAR TextoMesAnt = LOWER(FORMAT(FechaMesAnterior, "mmm-yyyy"))
+
+RETURN
+IF(
+    ISBLANK(BeneficioActual) || ISBLANK(BeneficioAnterior),
+    "Órdenes: " & FORMAT(OrdenesActual, "#,##0"),
+    Icono & FORMAT(VarPct, "0.00%") & " (" & SignoDinero & FORMAT(ABS(DifDinero), "#,##0") & ") vs. " & TextoMesAnt & " | Órdenes: " & FORMAT(OrdenesActual, "#,##0")
+)
+
+
+// ===== Otras =====
+Venta Mes Anterior =
+CALCULATE(
+    [Ventas Netas],
+    DATEADD(Dim_Calendar[Date], -1, MONTH)
+)
+
